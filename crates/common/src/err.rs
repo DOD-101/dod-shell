@@ -13,4 +13,6 @@ pub enum Error {
     WaylandInterfaceFailedInit(String),
     #[error("failed getting the requested osk layout")]
     MissingOskLayout,
+    #[error("failed locking the interface for mutating")]
+    InterfaceLockTimedOut,
 }

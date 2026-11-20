@@ -26,7 +26,6 @@ use wayland_protocols_misc::{
     },
 };
 use xkbcommon::xkb;
-use zbus::zvariant;
 
 use crate::osk::Mod;
 use common::types::DeferredInit;
@@ -307,9 +306,9 @@ macro_rules! wrap_external_enum {
             Eq,
             Serialize,
             Deserialize,
-            zvariant::Value,
-            zvariant::OwnedValue,
-            zvariant::Type,
+            zbus::Variant,
+            zbus::OwnedVariant,
+            zbus::Type,
         )]
         pub enum $wrapper {
             $( $variant ),*

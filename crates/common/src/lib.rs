@@ -7,6 +7,7 @@ pub mod config;
 pub mod css;
 pub mod err;
 pub mod types;
+pub mod updates;
 
 pub use config::{Config, layouts::Layouts};
 
@@ -31,6 +32,30 @@ pub static CONFIG_PATH: LazyLock<PathBuf> = LazyLock::new(|| {
 macro_rules! logger {
     () => {
         $crate::logger(env!("CARGO_PKG_NAME"));
+    };
+}
+
+/// Macro used to simplify updating a [`types::PollValue`] with a [`types::Updater`]
+#[macro_export]
+macro_rules! update {
+    ($updater:ident, $iface:ty, $({ $poll:ident, $calc:expr$(,)? }),+  ) => {
+        $(
+
+        if $poll.update($calc) {
+            let owned_val = $poll.value().to_owned();
+            $updater.add_callback(Box::new(
+                move |deref: &mut zbus::object_server::InterfaceDerefMut<'_, $iface>,
+                      signal_emitter: &zbus::object_server::SignalEmitter<'_>| {
+                    deref.$poll = owned_val;
+
+                    paste::paste! {
+                        Some(Box::new(|deref, emitter| Box::pin(deref.[<$poll _changed>](emitter))))
+                    }
+                },
+            ));
+        }
+
+        )+
     };
 }
 

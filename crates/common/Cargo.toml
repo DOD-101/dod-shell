@@ -8,11 +8,13 @@ version.workspace = true
 dirs.workspace = true
 env_logger.workspace = true
 log.workspace = true
+paste.workspace = true
 schemars = { workspace = true, optional = true }
 serde.workspace = true
 strum.workspace = true
 thiserror.workspace = true
-zvariant.workspace = true
+tokio.workspace = true
+zbus.workspace = true
 
 [features]
 schemars = ["dep:schemars"]

@@ -7,8 +7,9 @@
 use futures_util::{StreamExt, stream};
 
 use mpris2_zbus::{media_player, player::Player};
+use serde::{Deserialize, Serialize};
 use strum::{Display, EnumIs};
-use zbus::{connection::Connection, interface, zvariant};
+use zbus::{connection::Connection, interface};
 
 /// State relating to the active media playback
 ///
@@ -86,7 +87,6 @@ impl Playback {
 #[interface(
     name = "dod.shell.Daemon.Playback",
     proxy(
-        gen_blocking = false,
         default_path = "/dod/shell/Daemon",
         default_service = "dod.shell.Daemon"
     )
@@ -264,9 +264,11 @@ async fn find_active_player(players: Vec<Player>) -> mpris2_zbus::error::Result<
     Default,
     Display,
     EnumIs,
-    zvariant::Value,
-    zvariant::OwnedValue,
-    zvariant::Type,
+    Serialize,
+    Deserialize,
+    zbus::Variant,
+    zbus::OwnedVariant,
+    zbus::Type,
 )]
 /// Playback status
 ///

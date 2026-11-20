@@ -46,10 +46,10 @@ use {secondary::Secondary, state::StateBroker};
 #[cfg(debug_assertions)]
 use gtk4_layer_shell::KeyboardMode;
 
-use common::{classes, config::bar::BarConfig, css::Class};
+use common::{classes, config::bar::BarConfig, css::Class, types::Percentage};
 use daemon::{
     osk::state::StateProxy,
-    system_state::{BatteryStatus, ConnectionData, SystemStateData},
+    system::{BatteryData, BatteryStatus, ConnectionData, DiskData, System},
 };
 
 use crate::{
@@ -70,7 +70,7 @@ pub struct App<I: Init + 'static> {
     time_playing: AsyncController<TimePlaying>,
 
     /// The system state received from the daemon
-    system_state: Arc<SystemStateData>,
+    system: System,
     /// The current config received from the daemon
     config: Arc<BarConfig>,
 
@@ -113,8 +113,26 @@ where
 /// Input messages for [App]
 #[derive(Debug, Clone)]
 pub enum AppMsg {
-    /// Received when the [``SystemStateData``] has changed
-    UpdatedSystemState(Arc<SystemStateData>),
+    /// Received when the [``System::cpu``] usage has changed
+    SystemCpu(Percentage),
+    /// Received when the [``System::memory``] usage has changed
+    SystemMemory(Percentage),
+    /// Received when the [``System::workspace``] has changed
+    SystemWorkspace(i32),
+    /// Received when the [``System::network``] connection has changed
+    SystemNetwork(ConnectionData),
+    /// Received when the [``System::battery``] data has changed
+    SystemBattery(Option<BatteryData>),
+    /// Received when the [``System::disks``] data has changed
+    SystemDisks(Vec<DiskData>),
+    /// Received when the [``System::bluetooth``] connection state has changed
+    SystemBluetooth(bool),
+    /// Received when the [``System::capslock``] state has changed
+    SystemCapslock(bool),
+    /// Received when the [``System::numlock``] state has changed
+    SystemNumlock(bool),
+    /// Received when the [``System::volume``] has changed
+    SystemVolume(Percentage),
     /// Received when the [``common::Config``] has changed
     ConfigUpdated(Arc<BarConfig>),
     /// Sent when pressing the osk button
@@ -172,7 +190,7 @@ impl<I: Init + 'static> SimpleAsyncComponent for App<I> {
                         LabelIcon {
                             add_css_class: Class::Cpu.as_ref(),
                             #[watch]
-                            set_label: &model.system_state.cpu_usage.to_string(),
+                            set_label: &model.system.cpu.to_string(),
                             set_icon: icon::PROCESSOR,
                         },
 
@@ -181,7 +199,7 @@ impl<I: Init + 'static> SimpleAsyncComponent for App<I> {
                         LabelIcon {
                             add_css_class: Class::Ram.as_ref(),
                             #[watch]
-                            set_label: &model.system_state.mem_usage.to_string(),
+                            set_label: &model.system.memory.to_string(),
                             set_icon: icon::RAM_FILLED,
                         },
 
@@ -226,10 +244,12 @@ impl<I: Init + 'static> SimpleAsyncComponent for App<I> {
                     #[name(internet_revealer)]
                     gtk::Revealer {
                         add_css_class: Class::InternetNameRevealer.as_ref(),
+                        #[watch]
+                        set_visible: matches!(&model.system.network, ConnectionData::Wireless { .. }),
                         set_transition_type: gtk::RevealerTransitionType::SlideRight,
                         gtk::Label {
                             #[watch]
-                            set_label: if let ConnectionData::Wireless { ssid, .. } = &model.system_state.network {
+                            set_label: if let ConnectionData::Wireless { ssid, .. } = &model.system.network {
                                         &ssid } else { "" }
 
                         }
@@ -239,9 +259,9 @@ impl<I: Init + 'static> SimpleAsyncComponent for App<I> {
                     gtk::Image {
                         set_css_classes: &classes!(Icon, InternetIcon),
                         #[watch]
-                        set_class_active: (Class::Active.as_ref(), model.system_state.network != ConnectionData::None),
+                        set_class_active: (Class::Active.as_ref(), model.system.network != ConnectionData::None),
                         #[watch]
-                        set_icon_name: Some(match model.system_state.network {
+                        set_icon_name: Some(match model.system.network {
                                         ConnectionData::Wired => icon::LAN,
                                         ConnectionData::Wireless {signal, ..} => match *signal {
                                             0.75.. => icon::RADIOWAVES_1,
@@ -256,7 +276,7 @@ impl<I: Init + 'static> SimpleAsyncComponent for App<I> {
                     gtk::Image {
                         set_css_classes: &classes!(Icon, BluetoothIcon),
                         #[watch]
-                        set_class_active: (Class::Active.as_ref(), model.system_state.bluetooth),
+                        set_class_active: (Class::Active.as_ref(), model.system.bluetooth),
                         set_icon_name: Some(icon::BLUETOOTH),
                     },
 
@@ -265,7 +285,7 @@ impl<I: Init + 'static> SimpleAsyncComponent for App<I> {
                         #[watch]
                         set_visible: model.config.show_capslock,
                         #[watch]
-                        set_class_active: (Class::Active.as_ref(), model.system_state.capslock),
+                        set_class_active: (Class::Active.as_ref(), model.system.capslock),
                         set_icon_name: Some(icon::KEYBOARD_CAPS_LOCK),
                     },
 
@@ -274,20 +294,20 @@ impl<I: Init + 'static> SimpleAsyncComponent for App<I> {
                         #[watch]
                         set_visible: model.config.show_numlock,
                         #[watch]
-                        set_class_active: (Class::Active.as_ref(), model.system_state.numlock),
+                        set_class_active: (Class::Active.as_ref(), model.system.numlock),
                         set_icon_name: Some(icon::DOCUMENT_PAGE_NUMBER_FILLED_SYMBOLIC),
                     },
 
 
                     LabelIcon {
                         #[watch]
-                        set_label: &(if *model.system_state.volume > 0.0 { model.system_state.volume.to_string() } else { String::new() }),
+                        set_label: &(if *model.system.volume > 0.0 { model.system.volume.to_string() } else { String::new() }),
                         #[watch]
-                        set_class_active: (Class::Muted.as_ref(), *model.system_state.volume == -1.0),
+                        set_class_active: (Class::Muted.as_ref(), *model.system.volume == -1.0),
                         #[watch]
-                        set_icon: match *model.system_state.volume {
+                        set_icon: match *model.system.volume {
                                     -1.0 => icon::SPEAKER_OFF_FILLED,
-                                    _ if model.system_state.bluetooth => icon::SPEAKER_BLUETOOTH_FILLED_SYMBOLIC,
+                                    _ if model.system.bluetooth => icon::SPEAKER_BLUETOOTH_FILLED_SYMBOLIC,
                                     0.0 => icon::SPEAKER_MUTE_FILLED,
                                     0.66.. => icon::SPEAKER_2_FILLED,
                                     0.33.. => icon::SPEAKER_1_FILLED,
@@ -300,18 +320,18 @@ impl<I: Init + 'static> SimpleAsyncComponent for App<I> {
                         #[watch]
                         set_label:
                             &model
-                                .system_state
+                                .system
                                 .battery
                                 .as_ref()
                                 .map(|v| v.charge.to_string())
                                 .unwrap_or_default(),
                         #[watch]
-                        set_visible: model.system_state.battery.is_some(),
+                        set_visible: model.system.battery.is_some(),
                         #[watch]
-                        set_class_active: (Class::BatteryLow.as_ref(), model.system_state.battery.as_ref().is_some_and(|b| *b.charge <= 0.3)),
+                        set_class_active: (Class::BatteryLow.as_ref(), model.system.battery.as_ref().is_some_and(|b| *b.charge <= 0.3)),
                         #[watch]
                         set_icon:
-                            (*model.system_state.battery).as_ref().map_or(icon::BATTERY_MISSING, |battery| if battery.status == BatteryStatus::Charging {
+                            (*model.system.battery).as_ref().map_or(icon::BATTERY_MISSING, |battery| if battery.status == BatteryStatus::Charging {
                                     if *battery.charge == 1.0 {
                                         icon::BATTERY_LEVEL_100_CHARGED
                                     } else {
@@ -359,7 +379,7 @@ impl<I: Init + 'static> SimpleAsyncComponent for App<I> {
         let model = Self {
             workspaces: Workspaces::builder().launch(workspaces).detach(),
             time_playing: TimePlaying::builder().launch(()).detach(),
-            system_state: SystemStateData::default().into(),
+            system: System::default(),
             config: common::config::bar::BarConfig::default().into(),
             osk_active: bool::default(),
             osk_locked: bool::default(),
@@ -399,16 +419,25 @@ impl<I: Init + 'static> SimpleAsyncComponent for App<I> {
 
     async fn update(&mut self, msg: Self::Input, _sender: AsyncComponentSender<Self>) {
         match msg {
-            AppMsg::UpdatedSystemState(data) => {
-                self.system_state = data;
+            AppMsg::SystemCpu(cpu) => self.system.cpu = cpu,
+            AppMsg::SystemMemory(memory) => self.system.memory = memory,
+            AppMsg::SystemWorkspace(workspace) => {
+                self.system.workspace = workspace;
 
                 self.workspaces
                     .sender()
                     .send(crate::workspaces::WorkspacesMsg::UpdateActiveWorkspace(
-                        self.system_state.workspace,
+                        workspace,
                     ))
                     .expect("Failed to send WorkspaceMsg to component.");
             }
+            AppMsg::SystemNetwork(network) => self.system.network = network,
+            AppMsg::SystemBattery(battery) => self.system.battery = battery.into(),
+            AppMsg::SystemDisks(disks) => self.system.disks = disks,
+            AppMsg::SystemBluetooth(bluetooth) => self.system.bluetooth = bluetooth,
+            AppMsg::SystemCapslock(capslock) => self.system.capslock = capslock,
+            AppMsg::SystemNumlock(numlock) => self.system.numlock = numlock,
+            AppMsg::SystemVolume(volume) => self.system.volume = volume,
             AppMsg::ConfigUpdated(config) => {
                 self.config = Arc::clone(&config);
 
@@ -438,7 +467,7 @@ impl<I: Init + 'static> SimpleAsyncComponent for App<I> {
 impl<I: Init + 'static> App<I> {
     /// Helper function to set the [`AppWidgets::drive`] label
     fn set_drive_label(&self) -> String {
-        self.system_state
+        self.system
             .disks
             .iter()
             .find(|d| d.name == *self.config.disk)
@@ -447,7 +476,7 @@ impl<I: Init + 'static> App<I> {
                     log::error!("Failed to find disk: {}", self.config.disk);
                     log::info!("Available disks: ");
 
-                    for (pos, disk) in self.system_state.disks.iter().enumerate() {
+                    for (pos, disk) in self.system.disks.iter().enumerate() {
                         log::info!("{}. {}", pos + 1, disk.name);
                     }
 

@@ -4,6 +4,7 @@
 //!
 //! Layouts for the osk are located at <code>[crate::CONFIG_PATH]/layouts.json</code>
 pub mod bar;
+pub mod daemon;
 pub mod launcher;
 
 pub mod layouts;
@@ -17,4 +18,7 @@ pub struct Config {
     pub bar: bar::BarConfig,
     /// Config options relating to the launcher component
     pub launcher: launcher::LauncherConfig,
+    /// Config options relating to the daemon
+    #[serde(default)]
+    pub daemon: daemon::DaemonConfig,
 }

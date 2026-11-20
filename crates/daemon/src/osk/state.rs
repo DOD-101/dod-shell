@@ -4,7 +4,7 @@
 use crate::osk::wayland::{ContentPurposeWrapper, WaylandStateMsg};
 
 use serde::{Deserialize, Serialize};
-use zbus::{interface, zvariant};
+use zbus::interface;
 
 /// Wayland state relating to the Osk
 ///
@@ -15,9 +15,9 @@ use zbus::{interface, zvariant};
 #[derive(
     Debug,
     Clone,
-    zvariant::Value,
-    zvariant::OwnedValue,
-    zvariant::Type,
+    zbus::Variant,
+    zbus::OwnedVariant,
+    zbus::Type,
     Serialize,
     Deserialize,
     PartialEq,
@@ -131,7 +131,6 @@ impl State {
 #[interface(
     name = "dod.shell.Daemon.Osk.State",
     proxy(
-        gen_blocking = false,
         default_path = "/dod/shell/Daemon",
         default_service = "dod.shell.Daemon"
     )

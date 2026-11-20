@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use std::{cell::UnsafeCell, fmt::Debug, fmt::Display, ops::Deref, sync::Once};
 
 use log::Level;
+use serde::{Deserialize, Serialize};
 
 /// Type representing a percentage
 ///
@@ -14,9 +15,11 @@ use log::Level;
     PartialOrd,
     Clone,
     Copy,
-    zvariant::Value,
-    zvariant::OwnedValue,
-    zvariant::Type,
+    Serialize,
+    Deserialize,
+    zbus::Variant,
+    zbus::OwnedVariant,
+    zbus::Type,
 )]
 pub struct Percentage {
     /// The value
@@ -89,7 +92,7 @@ impl From<u8> for Percentage {
 ///
 /// ## Step 2
 ///
-/// Actually populate wit with data (initialize it)
+/// Actually populate it with data (initialize it)
 ///
 /// ```
 /// # use common::types::DeferredInit;
@@ -180,7 +183,7 @@ impl<T> DeferredInit<T> {
         Ok(())
     }
 
-    /// Returns a reference to the get value of this [`DeferredInit<T>`].
+    /// Returns a reference to the inner value of [Self]
     ///
     /// # Panics
     ///
@@ -284,6 +287,44 @@ impl Drop for Timer<'_> {
                 String::new()
             }
         );
+    }
+}
+
+/// A value which is updated by polling
+#[derive(Default, Debug)]
+pub struct PollValue<T>(T);
+
+impl<T> PollValue<T> {
+    /// Creates a new [`PollValue<T>`].
+    pub const fn new(val: T) -> Self {
+        Self(val)
+    }
+
+    /// Get a reference to the contained value
+    pub const fn value(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: PartialEq> PollValue<T> {
+    /// Set the contained value returns true if the value changed
+    pub fn update<N: Into<T>>(&mut self, new: N) -> bool {
+        let new = new.into();
+        if self.0 == new {
+            return false;
+        }
+
+        self.0 = new;
+
+        true
+    }
+}
+
+impl<T> Deref for PollValue<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        self.value()
     }
 }
 
