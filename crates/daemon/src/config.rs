@@ -6,9 +6,10 @@
 use anyhow::{Context, Result};
 use futures_util::{Stream, future};
 use inotify::{Inotify, StreamExt, WatchMask};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tokio::fs;
-use zbus::{interface, zvariant};
+use zbus::interface;
 
 use common::CONFIG_PATH;
 
@@ -38,7 +39,7 @@ use common::CONFIG_PATH;
 /// [``Config``] refers to all types of config found within the config directory
 ///
 /// Make sure you know which one you need.
-#[derive(Debug, Clone, zvariant::Value, zvariant::OwnedValue, zvariant::Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, zbus::Variant, zbus::OwnedVariant, zbus::Type)]
 pub struct Config {
     /// The config from `config.toml`
     pub toml: String,
@@ -63,7 +64,6 @@ impl Default for Config {
 #[interface(
     name = "dod.shell.Daemon.Config",
     proxy(
-        gen_blocking = false,
         default_path = "/dod/shell/Daemon",
         default_service = "dod.shell.Daemon"
     )

@@ -13,7 +13,6 @@ use wayland_client::{Connection, EventQueue};
 use zbus::{
     fdo, interface,
     object_server::{InterfaceRef, SignalEmitter},
-    zvariant,
 };
 
 pub mod state;
@@ -123,7 +122,6 @@ impl Osk {
     name = "dod.shell.Daemon.Osk",
     spawn = false,
     proxy(
-        gen_blocking = false,
         default_path = "/dod/shell/Daemon",
         default_service = "dod.shell.Daemon"
     )
@@ -190,9 +188,9 @@ impl Osk {
     Debug,
     Clone,
     Copy,
-    zvariant::Value,
-    zvariant::OwnedValue,
-    zvariant::Type,
+    zbus::Variant,
+    zbus::OwnedVariant,
+    zbus::Type,
     Serialize,
     Deserialize,
     PartialEq,

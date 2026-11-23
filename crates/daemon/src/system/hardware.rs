@@ -1,99 +1,87 @@
-use std::time::Duration;
-
-use common::{Config, types::Percentage};
+//! Module for updating hardware information
+//!
+//! See: [`hardware_task`]
+use anyhow::Result;
+use common::{
+    Config,
+    types::{Percentage, PollValue},
+};
+use futures_util::FutureExt;
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind};
-use tokio::{spawn, sync::mpsc::Receiver, task::spawn_blocking, time::interval};
-use zbus::object_server::{InterfaceDerefMut, InterfaceRef};
+use tokio::{sync::watch::Receiver, task::spawn_blocking, time::sleep};
+use zbus::object_server::InterfaceRef;
 
-use crate::system::System;
+use super::{DiskData, System};
+use common::{update, updates::Updater};
 
-#[derive(Default, Debug)]
-struct PollValue<T>(T);
-
-impl<T: PartialEq> PollValue<T> {
-    fn update<N: Into<T>>(&mut self, new: N) -> bool {
-        let new = new.into();
-        if self.0 == new {
-            return false;
-        }
-
-        self.0 = new;
-
-        true
-    }
-}
-struct Updater {
-    interface: InterfaceRef<System>,
-    callbacks: Vec<Box<dyn for<'r, 'd> Fn(&'r mut InterfaceDerefMut<'d, System>) + Send>>,
-}
-
-impl Updater {
-    fn new(interface: InterfaceRef<System>, capacity: usize) -> Self {
-        Self {
-            interface,
-            callbacks: Vec::with_capacity(capacity),
-        }
-    }
-
-    async fn update_all(&mut self) {
-        let mut deref = tokio::time::timeout(Duration::from_millis(100), self.interface.get_mut())
-            .await
-            .inspect_err(|el| log::warn!("Failed to lock interface after {el} "))
-            .unwrap();
-
-        for u in self.callbacks.drain(0..) {
-            u(&mut deref);
-        }
-    }
-}
-
-/// TODO: doc
+/// Async task for updating of the hardware related system information
+///
+/// ## Polling behavior
+///
+/// This tasks uses polling configurable via the config.
+///
+/// See: [`sysinfo`]
 #[allow(
     clippy::cast_precision_loss,
     reason = "Precision loss only occurs when calculating percentages, where we don't care since they are just for display."
 )]
-pub(super) fn hardware_thread(interface: InterfaceRef<System>, _config_rx: Receiver<Config>) {
-    let mut interval = interval(Duration::from_secs(1));
+pub(super) async fn hardware_task(
+    interface: &'static InterfaceRef<System>,
+    config: Receiver<Config>,
+) -> Result<()> {
+    let mut updater = Updater::<3, System>::new(interface);
 
-    let mut updater = Updater::new(interface, 1);
-
-    let mut sys = sysinfo::System::default();
+    let mut sys = sysinfo::System::new().expect("Failed to initialize sysinfo");
+    let mut sys_disks = sysinfo::Disks::new().expect("Failed to initialize sysinfo disks");
 
     let mut cpu: PollValue<Percentage> = PollValue::default();
     let mut memory: PollValue<Percentage> = PollValue::default();
+    let mut disks: PollValue<Vec<DiskData>> = PollValue::default();
 
-    spawn(async move {
-        loop {
-            interval.tick().await;
+    loop {
+        let sys_refresh_handle = spawn_blocking(move || {
+            sys.refresh_specifics(
+                RefreshKind::nothing()
+                    .with_cpu(CpuRefreshKind::nothing().with_usage())
+                    .with_memory(MemoryRefreshKind::nothing().with_ram()),
+            );
+            sys
+        })
+        .map(|res| res.unwrap());
 
-            sys = spawn_blocking(move || {
-                sys.refresh_specifics(
-                    RefreshKind::nothing()
-                        .with_cpu(CpuRefreshKind::nothing().with_cpu_usage())
-                        .with_memory(MemoryRefreshKind::nothing().with_ram()),
-                );
-                sys
-            })
-            .await
-            .unwrap();
+        let sys_disks_refresh_handle = spawn_blocking(move || {
+            sys_disks.refresh(true);
+            sys_disks
+        })
+        .map(|res| res.unwrap());
 
-            if cpu.update(f64::from(sys.global_cpu_usage()) / 100.0) {
-                updater.callbacks.push(Box::new(
-                    move |deref: &mut InterfaceDerefMut<'_, System>| {
-                        deref.cpu = cpu.0;
-                    },
-                ));
-            }
+        (sys, sys_disks) = tokio::join!(sys_refresh_handle, sys_disks_refresh_handle);
 
-            if memory.update(sys.used_memory() as f64 / sys.total_memory() as f64) {
-                updater.callbacks.push(Box::new(
-                    move |deref: &mut InterfaceDerefMut<'_, System>| {
-                        deref.memory = memory.0;
-                    },
-                ));
-            }
+        update!(
+            updater,
+            System,
+            { cpu, f64::from(sys.global_cpu_usage()) / 100.0 },
+            { memory, sys.used_memory() as f64 / sys.total_memory() as f64 },
+            { disks,
+            (&sys_disks)
+                .into_iter()
+                .map(|d| {
+                    let size = d.total_space();
+                    let free = d.available_space();
+                    let used = ((size as f64 - free as f64) / size as f64).into();
+                    DiskData {
+                        name: d.name().to_string_lossy().to_string(),
+                        size,
+                        free,
+                        used,
+                    }
+                })
+                .collect::<Vec<_>>() }
+        );
 
-            updater.update_all().await;
-        }
-    });
+        updater.update_all().await?;
+
+        let dur = { config.borrow().daemon.intervals.hardware };
+        sleep(dur).await;
+    }
 }

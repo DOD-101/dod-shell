@@ -4,10 +4,10 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use futures_util::StreamExt;
-use tokio::{sync::mpsc, task::JoinSet, time::interval};
-use zbus::{conn::Builder, connection::Connection, object_server::InterfaceRef};
+use tokio::{sync::watch, task::JoinSet, time::interval};
+use zbus::{conn::Builder, object_server::InterfaceRef};
 
 use common::{logger, types::Timer};
 use daemon::{
@@ -15,7 +15,6 @@ use daemon::{
     osk::{Osk, state::State as OskState},
     playback::{Playback, PlaybackCollector},
     system::{self, System},
-    system_state::{SystemCollector, SystemState},
 };
 
 /// Macro used to create [`zbus::object_server::InterfaceRef`]s
@@ -42,36 +41,25 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 async fn main() -> Result<()> {
     logger!();
 
-    let connection = Builder::session()?
-        .name("dod.shell.Daemon")?
-        .serve_at(DBUS_PATH, Config::default())?
-        .serve_at(DBUS_PATH, Osk::new()?)?
-        .serve_at(DBUS_PATH, OskState::default())?
-        .serve_at(DBUS_PATH, SystemState::default())?
-        .serve_at(DBUS_PATH, Playback::default())?
+    let connection = Builder::session()
+        .name("dod.shell.Daemon")
+        .serve_at(DBUS_PATH, Config::default())
+        .serve_at(DBUS_PATH, Osk::new()?)
+        .serve_at(DBUS_PATH, OskState::default())
+        .serve_at(DBUS_PATH, System::default())
+        .serve_at(DBUS_PATH, Playback::default())
         .build()
         .await?;
 
     let obj_server = connection.object_server();
 
-    let (state_iface, system_iface, config_iface, osk_iface, osk_state_iface, playback_iface) = create_ifaces!(
-        obj_server,
-        DBUS_PATH,
-        SystemState,
-        System,
-        Config,
-        Osk,
-        OskState,
-        Playback
+    let (system_iface, config_iface, osk_iface, osk_state_iface, playback_iface) = create_ifaces!(
+        obj_server, DBUS_PATH, System, Config, Osk, OskState, Playback
     );
-
-    let system_connection = Connection::system()
-        .await
-        .context("Failed to connect to the system bus.")?;
 
     // Channel used to hand the freshly-parsed config from the config watcher over to the state
     // poller, so the two don't reach into one another's interfaces.
-    let (config_tx, config_rx) = mpsc::channel::<common::Config>(8);
+    let (config_tx, config_rx) = watch::channel(common::Config::default());
 
     let mut set: JoinSet<Result<()>> = JoinSet::new();
 
@@ -81,14 +69,10 @@ async fn main() -> Result<()> {
     // Osk Wayland event pump: event-driven, entirely separate from polling.
     set.spawn(osk_task(osk_iface.clone(), osk_state_iface.clone()));
 
-    system::system_task(system_iface, config_rx);
+    set.spawn(system::system_task(system_iface, config_rx));
 
     // System-state / playback poller: ticks on a fixed interval.
-    set.spawn(poll_task(
-        state_iface.clone(),
-        playback_iface.clone(),
-        system_connection,
-    ));
+    set.spawn(poll_task(playback_iface.clone()));
 
     // Supervisor: any worker exiting is fatal, so wait for the first one to finish.
     if let Some(res) = set.join_next().await {
@@ -105,7 +89,7 @@ async fn main() -> Result<()> {
 /// Falls back to polling the config directory if it can't be watched.
 async fn config_task(
     config_iface: InterfaceRef<Config>,
-    config_tx: mpsc::Sender<common::Config>,
+    config_tx: watch::Sender<common::Config>,
 ) -> Result<()> {
     // Load the config once at startup so clients get the on-disk values immediately.
     apply_config_update(&config_iface, &config_tx).await?;
@@ -134,7 +118,7 @@ async fn config_task(
 /// config to the state poller when the toml has changed.
 async fn apply_config_update(
     config_iface: &InterfaceRef<Config>,
-    config_tx: &mpsc::Sender<common::Config>,
+    config_tx: &watch::Sender<common::Config>,
 ) -> Result<()> {
     let mut iface = config_iface.get_mut().await;
 
@@ -165,7 +149,9 @@ async fn apply_config_update(
     if toml_changed {
         let config = toml::from_str::<common::Config>(&toml)
             .expect("Config string returned by daemon should always be valid.");
-        if config_tx.send(config).await.is_err() {
+        log::trace!("New toml config:");
+        log::trace!("{config:#?}");
+        if config_tx.send(config).is_err() {
             bail!("State config receiver dropped. This should not be possible.")
         }
     }
@@ -177,44 +163,16 @@ async fn apply_config_update(
 ///
 /// Runs on a fixed interval. All collection happens *outside* the interface locks; the locks are
 /// only held long enough to write the freshly-collected data back and emit the changed signals.
-async fn poll_task(
-    state_iface: InterfaceRef<SystemState>,
-    playback_iface: InterfaceRef<Playback>,
-    system_connection: Connection,
-) -> Result<()> {
-    let mut collector = SystemCollector::new(system_connection);
+async fn poll_task(playback_iface: InterfaceRef<Playback>) -> Result<()> {
     let mut playback_collector =
         PlaybackCollector::new(playback_iface.signal_emitter().connection().clone());
 
     let mut interval = interval(POLL_INTERVAL);
 
     loop {
-        tokio::select! {
-            _ = interval.tick() => {
-                update_state(&state_iface, &mut collector).await?;
-                update_playback(&playback_iface, &mut playback_collector).await;
-            }
-        }
+        update_playback(&playback_iface, &mut playback_collector).await;
+        interval.tick().await;
     }
-}
-
-/// Helper method to update the values of [`SystemState`]
-async fn update_state(
-    iface: &InterfaceRef<SystemState>,
-    collector: &mut SystemCollector,
-) -> Result<()> {
-    // Leave the target at 10 to avoid a warning on first run
-    let _timer = Timer::new("SystemState updated", Some(Duration::from_millis(10)));
-
-    // Collect *outside* the interface lock.
-    let data = collector.collect().await;
-
-    // Short, bounded lock: write + emit, then release.
-    let mut state = iface.get_mut().await;
-    state.set_data(data);
-    state.state_data_changed(iface.signal_emitter()).await?;
-
-    Ok(())
 }
 
 /// Helper method to update the values of [`Playback`]
