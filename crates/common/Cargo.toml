@@ -7,6 +7,7 @@ version.workspace = true
 [dependencies]
 dirs.workspace = true
 env_logger.workspace = true
+futures-util.workspace = true
 log.workspace = true
 paste.workspace = true
 schemars = { workspace = true, optional = true }

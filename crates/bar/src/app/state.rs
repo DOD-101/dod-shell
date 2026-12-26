@@ -5,8 +5,8 @@
 //!
 //! See: [`StateBroker`]
 use crate::app::AppMsg;
+use common::multiplex;
 use daemon::{config::ConfigProxy, osk::state::StateProxy, system::SystemProxy};
-use futures_util::StreamExt;
 use std::{
     marker::PhantomData,
     sync::{Arc, RwLock},
@@ -82,75 +82,29 @@ impl StateBroker<SendingUpdates> {
     ///
     /// This function will only exit if it encounters an error.
     pub async fn start_updating(&self) -> zbus::Result<()> {
-        let config_proxy = ConfigProxy::new(&self.connection).await?;
-        let system_proxy = SystemProxy::new(&self.connection).await?;
-        let osk_state_proxy = StateProxy::new(&self.connection).await?;
+        let config = ConfigProxy::new(&self.connection).await?;
+        let system = SystemProxy::new(&self.connection).await?;
+        let osk = StateProxy::new(&self.connection).await?;
 
-        let mut cpu_stream = system_proxy.receive_cpu_changed().await.fuse();
-        let mut memory_stream = system_proxy.receive_memory_changed().await.fuse();
-        let mut workspace_stream = system_proxy.receive_workspace_changed().await.fuse();
-        let mut network_stream = system_proxy.receive_network_changed().await.fuse();
-        let mut battery_stream = system_proxy.receive_battery_changed().await.fuse();
-        let mut disks_stream = system_proxy.receive_disks_changed().await.fuse();
-        let mut bluetooth_stream = system_proxy.receive_bluetooth_changed().await.fuse();
-        let mut capslock_stream = system_proxy.receive_capslock_changed().await.fuse();
-        let mut numlock_stream = system_proxy.receive_numlock_changed().await.fuse();
-        let mut volume_stream = system_proxy.receive_volume_changed().await.fuse();
-
-        let mut config_stream = config_proxy.receive_config_changed().await.fuse();
-        let mut css_stream = config_proxy.receive_css_changed().await.fuse();
-        let mut osk_active_stream = osk_state_proxy.receive_active_changed().await.fuse();
-        let mut osk_active_locked_stream =
-            osk_state_proxy.receive_active_locked_changed().await.fuse();
-
-        loop {
-            futures_util::select! {
-                c = config_stream.select_next_some() => {
-                    let config = toml::from_str::<common::config::Config>(&c.get().await?)
-                        .expect("Config string returned by daemon should always be valid.");
-
-                    self.send_update(&AppMsg::ConfigUpdated(Arc::new(config.bar)));
-                }
-                css = css_stream.select_next_some() => {
-                    relm4::set_global_css(&css.get().await?);
-                }
-                s = cpu_stream.select_next_some() => {
-                    self.send_update(&AppMsg::SystemCpu(s.get().await?));
-                }
-                s = memory_stream.select_next_some() => {
-                    self.send_update(&AppMsg::SystemMemory(s.get().await?));
-                }
-                s = workspace_stream.select_next_some() => {
-                    self.send_update(&AppMsg::SystemWorkspace(s.get().await?));
-                }
-                s = network_stream.select_next_some() => {
-                    self.send_update(&AppMsg::SystemNetwork(s.get().await?));
-                }
-                s = battery_stream.select_next_some() => {
-                    self.send_update(&AppMsg::SystemBattery(s.get().await?.into()));
-                }
-                s = disks_stream.select_next_some() => {
-                    self.send_update(&AppMsg::SystemDisks(s.get().await?));
-                }
-                s = bluetooth_stream.select_next_some() => {
-                    self.send_update(&AppMsg::SystemBluetooth(s.get().await?));
-                }
-                s = capslock_stream.select_next_some() => {
-                    self.send_update(&AppMsg::SystemCapslock(s.get().await?));
-                }
-                s = numlock_stream.select_next_some() => {
-                    self.send_update(&AppMsg::SystemNumlock(s.get().await?));
-                }
-                s = volume_stream.select_next_some() => {
-                    self.send_update(&AppMsg::SystemVolume(s.get().await?));
-                }
-                active = osk_active_stream.select_next_some() => {
-                    self.send_update(&AppMsg::OskActive(active.get().await?));
-                }
-                locked = osk_active_locked_stream.select_next_some() => {
-                    self.send_update(&AppMsg::OskLocked(locked.get().await?));
-                }
-            }
-        }
+        multiplex! (
+            config.config(c) => {
+                let config = toml::from_str::<common::config::Config>(&c.get().await?)
+                    .expect("Config string returned by daemon should always be valid.");
+                self.send_update(&AppMsg::ConfigUpdated(Arc::new(config.bar)));
+            },
+            config.css(c) => relm4::set_global_css(&c.get().await?),
+            system.cpu(s) => self.send_update(&AppMsg::SystemCpu(s.get().await?)),
+            system.memory(s) => self.send_update(&AppMsg::SystemMemory(s.get().await?)),
+            system.workspace(s) => self.send_update(&AppMsg::SystemWorkspace(s.get().await?)),
+            system.network(s) => self.send_update(&AppMsg::SystemNetwork(s.get().await?)),
+            system.battery(s) => self.send_update(&AppMsg::SystemBattery(s.get().await?.into())),
+            system.disks(s) => self.send_update(&AppMsg::SystemDisks(s.get().await?)),
+            system.bluetooth(s) => self.send_update(&AppMsg::SystemBluetooth(s.get().await?)),
+            system.capslock(s) => self.send_update(&AppMsg::SystemCapslock(s.get().await?)),
+            system.numlock(s) => self.send_update(&AppMsg::SystemNumlock(s.get().await?)),
+            system.volume(s) => self.send_update(&AppMsg::SystemVolume(s.get().await?)),
+            osk.active(a) => self.send_update(&AppMsg::OskActive(a.get().await?)),
+            osk.active_locked(l) => self.send_update(&AppMsg::OskLocked(l.get().await?)),
+        );
     }
 }

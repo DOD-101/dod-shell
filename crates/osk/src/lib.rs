@@ -11,7 +11,7 @@
 // TODO: Add symbol map to the layout format to allow for changing of the icons for shift, enter,
 // etc.
 
-use futures_util::StreamExt;
+use futures_util::FutureExt;
 use gtk4_layer_shell::{Layer, LayerShell};
 use relm4::{
     component::{AsyncComponentParts, AsyncComponentSender},
@@ -21,7 +21,7 @@ use relm4::{
 use std::process::exit;
 use strum::EnumIs;
 
-use common::{Layouts, css::Class};
+use common::{Layouts, css::Class, multiplex};
 use daemon::{
     config::ConfigProxy,
     osk::{Mod, OskProxy, state::StateProxy},
@@ -175,10 +175,11 @@ enum AppMsg {
 
 /// Auto-generated widget for [`App`]
 #[relm4::component(async)]
-impl SimpleAsyncComponent for App {
+impl AsyncComponent for App {
     type Init = ();
     type Input = AppMsg;
     type Output = ();
+    type CommandOutput = AppMsg;
 
     view! {
         /// Main window of osk
@@ -241,30 +242,18 @@ impl SimpleAsyncComponent for App {
         let osk_proxy = OskProxy::new(&connection).await.abort_on_err();
         let osk_state_proxy = StateProxy::new(&connection).await.abort_on_err();
 
-        let mut layouts_stream = config_proxy.receive_layouts_changed().await.fuse();
-        let mut css_stream = config_proxy.receive_css_changed().await.fuse();
-        let mut active_stream = osk_state_proxy.receive_active_changed().await.fuse();
-        let mut active_locked_stream = osk_state_proxy.receive_active_locked_changed().await.fuse();
-
         let model = {
             let all_osk_rows = FactoryVecDeque::builder()
                 .launch_default()
                 .forward(sender.input_sender(), AppMsg::KeyPressed);
 
-            let layouts: Layouts = serde_json::from_str(
-                &layouts_stream
-                    .select_next_some()
-                    .await
-                    .get()
-                    .await
-                    .abort_on_err(),
-            )
-            .abort_on_err();
+            let layouts: Layouts =
+                serde_json::from_str(&config_proxy.layouts().await.abort_on_err()).abort_on_err();
 
             let mut app = Self {
                 osk_rows: all_osk_rows,
                 osk_proxy,
-                osk_state_proxy,
+                osk_state_proxy: osk_state_proxy.clone(),
                 layout_index: layouts.get_default_layout_index(),
                 layouts,
                 active: bool::default(),
@@ -282,33 +271,24 @@ impl SimpleAsyncComponent for App {
 
         let widgets = view_output!();
 
-        let update_sender = sender.input_sender().clone();
+        sender.command(|out, shutdown| {
+            shutdown.register(async move {
+                let (config, osk_state) = (config_proxy, osk_state_proxy);
 
-        relm4::spawn(async move {
-            loop {
-                if futures_util::select! {
-                    css = css_stream.select_next_some() => {
-                        update_sender.send(AppMsg::CssUpdated(css.get().await?))
-                    }
-                    active = active_stream.select_next_some() => {
-                        update_sender.send(AppMsg::Active(active.get().await?))
-                    }
-                    active_locked = active_locked_stream.select_next_some() => {
-                        update_sender.send(AppMsg::ActiveLocked(active_locked.get().await?))
-                    }
-                    layouts = layouts_stream.select_next_some() => {
-                        update_sender.send(AppMsg::LayoutsUpdated(serde_json::from_str(&layouts.get().await?)
-                            .expect("Should never fail to parse layout")))
-                    }
-                }
-                .is_err()
-                {
-                    log::error!("Failed processing update from daemon");
-                }
-            }
+                multiplex! (
+                    config.css(c) => out.emit(AppMsg::CssUpdated(c.get().await?)),
+                    config.layouts(l) => out.emit(AppMsg::LayoutsUpdated(serde_json::from_str(&l.get().await?)
+                            .expect("Should never fail to parse layout"))),
+                    osk_state.active(a) => out.emit(AppMsg::Active(a.get().await?)),
+                    osk_state.active_locked(a) => out.emit(AppMsg::ActiveLocked(a.get().await?)),
 
-            #[allow(unreachable_code, reason = "Needed for type inference")]
-            Ok::<(), zbus::Error>(())
+                );
+
+                #[allow(unreachable_code, reason = "Needed for type inference")]
+                Ok::<(), zbus::Error>(())
+            })
+            .drop_on_shutdown()
+            .boxed()
         });
 
         let monitor = relm4::gtk::gdk::Display::default()
@@ -320,7 +300,12 @@ impl SimpleAsyncComponent for App {
         AsyncComponentParts { model, widgets }
     }
 
-    async fn update(&mut self, msg: Self::Input, sender: relm4::AsyncComponentSender<Self>) {
+    async fn update(
+        &mut self,
+        msg: Self::Input,
+        sender: relm4::AsyncComponentSender<Self>,
+        _root: &Self::Root,
+    ) {
         match msg {
             AppMsg::KeyPressed(k) => match k {
                 key::OskKeyOutputMsg::Utf(v) => {

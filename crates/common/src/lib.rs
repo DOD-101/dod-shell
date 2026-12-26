@@ -11,6 +11,12 @@ pub mod updates;
 
 pub use config::{Config, layouts::Layouts};
 
+#[doc(hidden)]
+pub mod __private {
+    pub use futures_util;
+    pub use paste;
+}
+
 /// The path to the config dir
 ///
 /// Changes depending on weather the build is for release or debug.
@@ -57,6 +63,34 @@ macro_rules! update {
 
         )+
     };
+}
+
+/// Listens to multiple D-Bus property change streams in one `select!` loop.
+/// ```rust,ignore
+/// multiplex! {
+///     system.cpu(change) => update_cpu(change.get().await?),
+///     config.css(change) => set_css(&change.get().await?),
+/// }
+/// ```
+#[macro_export]
+macro_rules! multiplex {
+    // Changes only: `proxy.property(change) => handler`
+    ($($proxy:ident . $method:ident ($change:ident) => $body:expr),+ $(,)?) => {{
+        use $crate::__private::futures_util::StreamExt as _;
+        $crate::__private::paste::paste! {
+            $(
+                let mut [<$proxy _ $method _stream>] =
+                    $proxy.[<receive_ $method _changed>]().await.fuse();
+            )+
+            loop {
+                $crate::__private::futures_util::select! {
+                    $(
+                        $change = [<$proxy _ $method _stream>].select_next_some() => $body,
+                    )+
+                }
+            }
+        }
+    }};
 }
 
 /// Init the logger for a crate

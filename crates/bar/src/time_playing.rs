@@ -37,9 +37,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{config::bar::BarConfig, css::Class};
+use common::{config::bar::BarConfig, css::Class, multiplex};
 use daemon::playback::{PlaybackProxy, PlaybackStatus};
-use futures_util::{FutureExt, StreamExt};
+use futures_util::FutureExt;
 use relm4::{gtk::prelude::*, prelude::*, tokio};
 use time::{
     OffsetDateTime, UtcOffset,
@@ -164,10 +164,6 @@ impl AsyncComponent for TimePlaying {
         }
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "The command setup keeps all playback subscriptions in one place."
-    )]
     async fn init(
         _init: Self::Init,
         root: Self::Root,
@@ -182,8 +178,6 @@ impl AsyncComponent for TimePlaying {
             playhead: Playhead::default(),
             animator: ProgressAnimator::default().into(),
         };
-
-        let playback_proxy = PlaybackProxy::new(&model.connection).await.unwrap();
 
         sender.command(|out, shutdown| {
             shutdown
@@ -200,71 +194,17 @@ impl AsyncComponent for TimePlaying {
                 .boxed()
         });
 
+        let playback = PlaybackProxy::new(&model.connection).await.unwrap();
         sender.command(|out, shutdown| {
             shutdown
                 .register(async move {
-                    let mut position_tx = playback_proxy
-                        .receive_position_changed()
-                        .await
-                        .fuse();
-                    let mut length_tx = playback_proxy
-                        .receive_length_changed()
-                        .await
-                        .fuse();
-                    let mut rate_tx = playback_proxy.receive_rate_changed().await.fuse();
-                    let mut title_tx = playback_proxy
-                        .receive_title_changed()
-                        .await
-                        .fuse();
-                    let mut artists_tx = playback_proxy
-                        .receive_artists_changed()
-                        .await
-                        .fuse();
-                    let mut status_tx = playback_proxy
-                        .receive_status_changed()
-                        .await
-                        .fuse();
-
-                    out.emit(TPCommandOutput::Position(
-                        playback_proxy.position().await.unwrap_or_default(),
-                    ));
-                    out.emit(TPCommandOutput::Length(
-                        playback_proxy.length().await.unwrap_or_default(),
-                    ));
-                    out.emit(TPCommandOutput::Rate(
-                        playback_proxy.rate().await.unwrap_or(1.0),
-                    ));
-                    out.emit(TPCommandOutput::Title(
-                        playback_proxy.title().await.unwrap_or_default(),
-                    ));
-                    out.emit(TPCommandOutput::Artists(
-                        playback_proxy.artists().await.unwrap_or_default(),
-                    ));
-                    out.emit(TPCommandOutput::Status(
-                        playback_proxy.status().await.unwrap_or_default(),
-                    ));
-
-                    loop {
-                        futures_util::select! {
-                            position = position_tx.select_next_some() => {
-                                out.emit(TPCommandOutput::Position(position.get().await.unwrap_or_default()));
-                            }
-                            length = length_tx.select_next_some() => {
-                                out.emit(TPCommandOutput::Length(length.get().await.unwrap_or_default()));
-                            }
-                            rate = rate_tx.select_next_some() => {
-                                out.emit(TPCommandOutput::Rate(rate.get().await.unwrap_or(1.0)));
-                            }
-                            title = title_tx.select_next_some() => {
-                                out.emit(TPCommandOutput::Title(title.get().await.unwrap_or_default()));
-                            }
-                            artists = artists_tx.select_next_some() => {
-                                out.emit(TPCommandOutput::Artists(artists.get().await.unwrap_or_default()));
-                            }
-                            status = status_tx.select_next_some() => {
-                                out.emit(TPCommandOutput::Status(status.get().await.unwrap_or_default()));
-                            }
-                        }
+                    multiplex! {
+                        playback.position(p) => out.emit(TPCommandOutput::Position(p.get().await.unwrap_or_default())),
+                        playback.length(l) => out.emit(TPCommandOutput::Length(l.get().await.unwrap_or_default())),
+                        playback.rate(r) => out.emit(TPCommandOutput::Rate(r.get().await.unwrap_or(1.0))),
+                        playback.title(t) => out.emit(TPCommandOutput::Title(t.get().await.unwrap_or_default())),
+                        playback.artists(a) => out.emit(TPCommandOutput::Artists(a.get().await.unwrap_or_default())),
+                        playback.status(s) => out.emit(TPCommandOutput::Status(s.get().await.unwrap_or_default())),
                     }
                 })
                 .drop_on_shutdown()
