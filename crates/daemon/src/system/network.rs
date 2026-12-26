@@ -30,12 +30,10 @@ pub async fn network_task(
     )
     .await?;
 
-    while let Some(active_connection) = nm_proxy
+    let mut stream = nm_proxy
         .receive_property_changed::<OwnedObjectPath>("PrimaryConnection")
-        .await
-        .next()
-        .await
-    {
+        .await;
+    while let Some(active_connection) = stream.next().await {
         let active_connection = active_connection.get().await?;
         let state: u32 = nm_proxy.call("state", &()).await?;
 
