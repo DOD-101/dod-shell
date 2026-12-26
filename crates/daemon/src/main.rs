@@ -9,11 +9,11 @@ use futures_util::StreamExt;
 use tokio::{sync::watch, task::JoinSet, time::interval};
 use zbus::{conn::Builder, object_server::InterfaceRef};
 
-use common::{logger, types::Timer};
+use common::logger;
 use daemon::{
     config::{Config, ConfigValuesChanged},
     osk::{Osk, state::State as OskState},
-    playback::{Playback, PlaybackCollector},
+    playback::{self, Playback},
     system::{self, System},
 };
 
@@ -57,24 +57,15 @@ async fn main() -> Result<()> {
         obj_server, DBUS_PATH, System, Config, Osk, OskState, Playback
     );
 
-    // Channel used to hand the freshly-parsed config from the config watcher over to the state
-    // poller, so the two don't reach into one another's interfaces.
     let (config_tx, config_rx) = watch::channel(common::Config::default());
 
     let mut set: JoinSet<Result<()>> = JoinSet::new();
 
-    // Config watcher: purely event-driven (inotify). Runs independently.
     set.spawn(config_task(config_iface.clone(), config_tx));
-
-    // Osk Wayland event pump: event-driven, entirely separate from polling.
     set.spawn(osk_task(osk_iface.clone(), osk_state_iface.clone()));
-
     set.spawn(system::system_task(system_iface, config_rx));
+    set.spawn(playback::playback_task(playback_iface));
 
-    // System-state / playback poller: ticks on a fixed interval.
-    set.spawn(poll_task(playback_iface.clone()));
-
-    // Supervisor: any worker exiting is fatal, so wait for the first one to finish.
     if let Some(res) = set.join_next().await {
         res??;
         bail!("Daemon worker exited unexpectedly.");
@@ -157,38 +148,6 @@ async fn apply_config_update(
     }
 
     Ok(())
-}
-
-/// Helper method to collect and publish [`SystemState`] + [`Playback`].
-///
-/// Runs on a fixed interval. All collection happens *outside* the interface locks; the locks are
-/// only held long enough to write the freshly-collected data back and emit the changed signals.
-async fn poll_task(playback_iface: InterfaceRef<Playback>) -> Result<()> {
-    let mut playback_collector =
-        PlaybackCollector::new(playback_iface.signal_emitter().connection().clone());
-
-    let mut interval = interval(POLL_INTERVAL);
-
-    loop {
-        update_playback(&playback_iface, &mut playback_collector).await;
-        interval.tick().await;
-    }
-}
-
-/// Helper method to update the values of [`Playback`]
-async fn update_playback(iface: &InterfaceRef<Playback>, collector: &mut PlaybackCollector) {
-    let _timer = Timer::new("Playback data updated", Some(Duration::from_millis(10)));
-
-    let new = collector.collect().await;
-
-    // Diff against the currently-published state and emit signals *without* the lock.
-    let old = iface.get().await;
-    daemon::playback::publish_playback(iface, &old, &new).await;
-    drop(old);
-
-    // Short, bounded lock: write back the new state.
-    let mut playback = iface.get_mut().await;
-    *playback = new;
 }
 
 /// Worker that pumps Wayland events for the Osk and forwards state changes to the [`OskState`]

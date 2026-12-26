@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use inotify::StreamExt;
+use futures_util::StreamExt;
 use zbus::{OwnedObjectPath, Proxy, names::InterfaceName, object_server::InterfaceRef};
 
 use crate::system::{ConnectionData, System};
@@ -71,12 +71,8 @@ pub async fn network_task(
 
             let ssid: String = connection_proxy.get_property("Id").await?;
 
-            while let Some(signal) = ap_proxy
-                .receive_property_changed::<u8>("Strength")
-                .await
-                .next()
-                .await
-            {
+            let mut stream = ap_proxy.receive_property_changed::<u8>("Strength").await;
+            while let Some(signal) = stream.next().await {
                 let signal = signal.get().await?.into();
                 interface_mut(interface).await?.network = ConnectionData::Wireless {
                     signal,
