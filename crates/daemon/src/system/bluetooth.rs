@@ -4,7 +4,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use anyhow::{Context, Result};
-use inotify::StreamExt;
+use futures_util::StreamExt;
 use zbus::{OwnedObjectPath, Variant, object_server::InterfaceRef};
 
 use crate::system::System;
@@ -56,12 +56,8 @@ pub async fn bluetooth_task(
                     interface_mut(interface).await?.bluetooth = true;
                 }
 
-                while let Some(property_changed) = device_proxy
-                    .receive_property_changed("Connected")
-                    .await
-                    .next()
-                    .await
-                {
+                let mut stream = device_proxy.receive_property_changed("Connected").await;
+                while let Some(property_changed) = stream.next().await {
                     match property_changed.get().await {
                         Ok(true) => continue,
                         Ok(false) => {
