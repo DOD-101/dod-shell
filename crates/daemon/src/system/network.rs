@@ -30,10 +30,14 @@ pub async fn network_task(
     )
     .await?;
 
-    let mut stream = nm_proxy
+    let mut primary_stream = nm_proxy
         .receive_property_changed::<OwnedObjectPath>("PrimaryConnection")
         .await;
-    while let Some(active_connection) = stream.next().await {
+    let mut next = primary_stream.next().await;
+    'primary: while let Some(active_connection) = match next.take() {
+        Some(active_connection) => Some(active_connection),
+        None => primary_stream.next().await,
+    } {
         let active_connection = active_connection.get().await?;
         let state: u32 = nm_proxy.call("state", &()).await?;
 
@@ -41,6 +45,7 @@ pub async fn network_task(
         // See: https://networkmanager.dev/docs/api/latest/nm-dbus-types.html#NMState
         if state != 70 || active_connection.as_ref() == "/" {
             interface_mut(interface).await?.network = ConnectionData::None;
+            emit_signal(interface).await;
             continue;
         }
 
@@ -54,33 +59,42 @@ pub async fn network_task(
 
         let conn_type: String = connection_proxy.get_property("Type").await?;
 
-        if conn_type.ends_with("wireless") {
-            let access_point_path = connection_proxy
-                .get_property::<OwnedObjectPath>("SpecificObject")
-                .await?;
-
-            let ap_proxy = Proxy::new(
-                &connection,
-                NM_SERVICE_NAME,
-                access_point_path,
-                "org.freedesktop.NetworkManager.AccessPoint",
-            )
-            .await?;
-
-            let ssid: String = connection_proxy.get_property("Id").await?;
-
-            let mut stream = ap_proxy.receive_property_changed::<u8>("Strength").await;
-            while let Some(signal) = stream.next().await {
-                let signal = signal.get().await?.into();
-                interface_mut(interface).await?.network = ConnectionData::Wireless {
-                    signal,
-                    ssid: ssid.clone(),
-                };
-                emit_signal(interface).await;
-            }
-        } else {
+        if !conn_type.ends_with("wireless") {
             interface_mut(interface).await?.network = ConnectionData::Wired;
             emit_signal(interface).await;
+            continue;
+        }
+
+        let access_point_path = connection_proxy
+            .get_property::<OwnedObjectPath>("SpecificObject")
+            .await?;
+
+        let ap_proxy = Proxy::new(
+            &connection,
+            NM_SERVICE_NAME,
+            access_point_path,
+            "org.freedesktop.NetworkManager.AccessPoint",
+        )
+        .await?;
+
+        let ssid: String = connection_proxy.get_property("Id").await?;
+
+        let mut strength_stream = ap_proxy.receive_property_changed::<u8>("Strength").await;
+        loop {
+            tokio::select! {
+                Some(signal) = strength_stream.next() => {
+                    let signal = signal.get().await?.into();
+                    interface_mut(interface).await?.network = ConnectionData::Wireless {
+                        signal,
+                        ssid: ssid.clone(),
+                    };
+                    emit_signal(interface).await;
+                }
+                changed = primary_stream.next() => {
+                    next = changed;
+                    continue 'primary;
+                }
+            }
         }
     }
 

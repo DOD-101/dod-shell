@@ -244,6 +244,8 @@ impl<I: Init + 'static> SimpleAsyncComponent for App<I> {
                     #[name(internet_revealer)]
                     gtk::Revealer {
                         add_css_class: Class::InternetNameRevealer.as_ref(),
+                        #[watch]
+                        set_visible: matches!(&model.system.network, ConnectionData::Wireless { .. }),
                         set_transition_type: gtk::RevealerTransitionType::SlideRight,
                         gtk::Label {
                             #[watch]
