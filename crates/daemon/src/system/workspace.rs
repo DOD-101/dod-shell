@@ -27,6 +27,14 @@ pub async fn workspace_task(
     loop {
         if workspace.update(get_workspace().await) {
             interface_mut(interface).await?.workspace = *workspace;
+            if let Err(err) = interface
+                .get()
+                .await
+                .workspace_changed(interface.signal_emitter())
+                .await
+            {
+                log::error!("Failed to emit workspace update signal: {err}");
+            }
         }
 
         let dur = { config.borrow().daemon.intervals.workspaces };
