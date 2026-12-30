@@ -13,14 +13,17 @@ allow = [
   "Zlib",
 ]
 
+[bans]
+multiple-versions = "allow"
+
+[sources]
+unknown-git = "allow"
+
 [advisories]
 ignore = [
   "RUSTSEC-2026-0194",
   "RUSTSEC-2026-0195",
-  # remove these if we upgrade to zbus 6.0.0
+  # zvariant and _derive are unmaintained, but some of our deps depend on them
   "RUSTSEC-2026-0370",
-  "RUSTSEC-2026-0371",
   "RUSTSEC-2026-0372",
-  # remove these if we upgrade to tokio 1.54.0
-  "RUSTSEC-2026-0386",
 ]

@@ -59,7 +59,6 @@ zbus = { version = "6.5.0", features = [
   "tokio",
 ], default-features = false }
 
-bluez-zbus = { git = "https://github.com/pop-os/dbus-settings-bindings", version = "1.0.0", package = "cosmic-bluez-zbus" }
 mpris2-zbus = { git = "https://github.com/pop-os/dbus-settings-bindings", version = "1.0.0" }
 
 [workspace.lints.rust]
