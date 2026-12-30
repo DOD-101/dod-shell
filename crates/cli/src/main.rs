@@ -3,12 +3,9 @@
 //! This CLI is used to interact with the different components of the shell.
 use clap::{Parser, Subcommand, ValueEnum};
 use common::{config, logger};
-use prettytable::{Table, row};
 use strum::{Display, IntoEnumIterator};
-use sysinfo::{Process, ProcessRefreshKind, System};
 
 use std::{
-    ffi::OsStr,
     fmt::Write,
     fs,
     path::{Path, PathBuf},
@@ -29,15 +26,6 @@ struct Cli {
 #[derive(Subcommand, Clone, Debug)]
 /// Different things the CLI can do
 enum Action {
-    /// Launch a specific part of the shell. See [launch]
-    #[command(about = "Launch a specific part of the shell")]
-    Launch {
-        /// The component to launch
-        component: Component,
-    },
-    /// List information about all running parts of the shell. See [list]
-    #[command(about = "List information about all running parts of the shell")]
-    List,
     /// Check what parts of the shell are installed. See [installed]
     #[command(about = "Check what parts of the shell are installed")]
     Installed {
@@ -71,128 +59,6 @@ enum Component {
     Daemon,
     /// The osk component. See`osk` crate.
     Osk,
-}
-
-/// Launch a specific component of the shell
-///
-/// ## Output
-///
-/// None of it's own, but the output of the launched component is passed.
-fn launch(component: &str) {
-    let cmd = if cfg!(debug_assertions) {
-        Command::new("cargo").args(["run", "-p", component]).spawn()
-    } else {
-        Command::new("dod-shell-".to_string() + component).spawn()
-    };
-
-    if let Err(e) = cmd {
-        log::error!("Failed to launch {component}. Error: {e}");
-    }
-}
-
-/// Wrapper type to indicate Bytes
-struct Bytes(u64);
-
-impl Bytes {
-    /// Convert to kilobytes
-    const fn to_kb(&self) -> u64 {
-        self.0 / 1_048_576 // 1024 * 1024
-    }
-}
-
-/// Struct for holding information about a process
-///
-/// Fields are mostly gathered from [`sysinfo::Process`]
-struct ProcessInfo {
-    /// The name of the process
-    name: Option<String>,
-    /// The memory usage of the process
-    mem_usage: Bytes,
-    /// The CPU usage of the process
-    cpu_usage: f32,
-    /// The PID of the process
-    pid: u32,
-}
-
-impl From<&Process> for ProcessInfo {
-    fn from(value: &Process) -> Self {
-        let name = value.exe().map(|e| {
-            e.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string()
-        });
-
-        let mem_usage = Bytes(value.memory());
-
-        let cpu_usage = value.cpu_usage();
-
-        let pid = value.pid().as_u32();
-
-        Self {
-            name,
-            mem_usage,
-            cpu_usage,
-            pid,
-        }
-    }
-}
-
-/// List all running components of the shell
-///
-/// ## Output
-///
-/// The output is a table with the following columns:
-/// - Name: The name of the process
-/// - Memory (MB): The memory usage of the process
-/// - CPU (%): The CPU usage of the process
-/// - PID: The PID of the process
-///
-/// And the totals of Memory and CPU.
-fn list() {
-    let mut sys = System::new();
-
-    sys.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing()
-            .with_memory()
-            .with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
-    );
-
-    let mut processes: Vec<ProcessInfo> = sys
-        .processes_by_name(OsStr::new("dod-shell"))
-        .map(ProcessInfo::from)
-        .collect();
-
-    processes.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-
-    let mut table = Table::new();
-
-    table.add_row(row!["Name", "Memory (MB)", "CPU (%)", "PID"]);
-
-    let mut cpu_total: f32 = 0.0;
-    let mut memory_total = 0;
-
-    for process in processes {
-        let cpu_usage = process.cpu_usage.round();
-        cpu_total += cpu_usage;
-        let mem_usage = process.mem_usage.to_kb();
-        memory_total += mem_usage;
-
-        table.add_row(row![
-            process.name.unwrap_or_default(),
-            mem_usage,
-            cpu_usage,
-            process.pid,
-        ]);
-    }
-
-    table.printstd();
-
-    println!("\nTotals:");
-    println!("        Memory: {memory_total}MB");
-    println!("        CPU: {cpu_total}%");
 }
 
 /// Check which parts of the shell are installed
@@ -350,8 +216,6 @@ fn main() {
     let args = Cli::parse();
 
     match args.action {
-        Action::Launch { component } => launch(&component.to_string()),
-        Action::List => list(),
         Action::Installed { component } => installed(component),
         Action::GenerateConfig {
             schema_only,
