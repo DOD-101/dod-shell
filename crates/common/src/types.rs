@@ -7,12 +7,13 @@ use serde::{Deserialize, Serialize};
 
 /// Type representing a percentage
 ///
+// Intended to be used for displaying percentages in the UI. Equality and ordering use the
+/// precision shown by [`Display`].
+///
 /// Internally values are stored in the format `1% = 0.01`
 #[derive(
     Debug,
     Default,
-    PartialEq,
-    PartialOrd,
     Clone,
     Copy,
     Serialize,
@@ -68,6 +69,25 @@ impl From<f64> for Percentage {
 impl From<u8> for Percentage {
     fn from(value: u8) -> Self {
         Self::new(f64::from(value) / 100.0)
+    }
+}
+
+impl Percentage {
+    /// Value at the precision shown by [`Display`].
+    fn displayed_value(self) -> f64 {
+        (self.value * 100.0).round()
+    }
+}
+
+impl PartialEq for Percentage {
+    fn eq(&self, other: &Self) -> bool {
+        self.displayed_value() == other.displayed_value()
+    }
+}
+
+impl PartialOrd for Percentage {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        self.displayed_value().partial_cmp(&other.displayed_value())
     }
 }
 
@@ -346,6 +366,25 @@ mod test {
         );
 
         assert_eq!(*Percentage::new(0.1), 0.1);
+    }
+
+    #[test]
+    fn percentage_equality_matches_display() {
+        let low = Percentage::new(0.501);
+        let high = Percentage::new(0.504);
+        assert_eq!(low, high);
+        assert_eq!(high, low);
+        assert_eq!(low.to_string(), high.to_string());
+
+        let higher = Percentage::new(0.506);
+        assert_ne!(low, higher);
+        assert_ne!(higher, low);
+        assert!(low < higher);
+
+        let mut poll = PollValue::new(low);
+        assert!(!poll.update(high));
+        assert!(poll.update(higher));
+        assert!(poll.update(Percentage::new(0.502)));
     }
 
     #[test]
